@@ -56,7 +56,7 @@ Alur kerja:
 
 ```bash
 cd /Users/indra/Projects/Rust/api-trafik-server
-ZIG=$HOME/tools/zig/zig ./scripts/build-linux.sh x86_64 x86_64
+ZIG=$HOME/tools/zig/zig ./scripts/build-linux.sh x86_64
 ```
 
 Argumen `x86_64` membuat skrip hanya membangun untuk `x86_64`. Hasilnya (di folder `dist/`):
