@@ -1,12 +1,12 @@
 # Panduan pasang: build di laptop, kirim lewat SFTP/SCP, jalankan dengan systemd
 
-Panduan ini untuk kasus: kode ada di **laptop (macOS)**, server target hanya bisa dijangkau lewat **SSH/SFTP**. Tidak memakai CI/CD dan tidak butuh GitHub. Server target tidak perlu Rust, Zig, Docker, `git`, maupun internet.
+Panduan ini untuk kasus: kode ada di **MacBook**, server target hanya bisa dijangkau lewat **SSH/SFTP**. **Semua server target berarsitektur `x86_64`** (hasil `uname -m`), jadi hanya binary `x86_64` yang dibuat dan dikirim. Tidak memakai CI/CD dan tidak butuh GitHub. Server target tidak perlu Rust, Zig, Docker, `git`, maupun internet.
 
 ## 1. Istilah dan komponen
 
 | Istilah | Arti |
 |---|---|
-| **laptop** | mesin tempat Anda membangun (build) binary dan mengirim file |
+| **laptop** | MacBook tempat Anda membangun (build) binary dan mengirim file |
 | **node** | program `api-trafik-server`; dipasang di **setiap VPS yang ingin diukur**; hanya mengukur VPS tempat ia berjalan |
 | **hub** | program `trafik-hub`; dipasang di **satu mesin** (VPS atau laptop); mengambil data dari semua node dan menampilkannya di satu dashboard |
 | **token node** | kata sandi pada node. Hub mengirimnya di header `x-trafik-token` |
@@ -26,52 +26,55 @@ Alur kerja:
 
 ## 2. Prasyarat
 
-**Laptop (macOS):**
+**Laptop (MacBook, Apple Silicon maupun Intel):**
 
+- Xcode Command Line Tools (`xcode-select --install`), dibutuhkan untuk build Rust di macOS.
 - Rust (`rustup`) versi **1.85 atau lebih baru** (proyek memakai `edition = "2024"`). Cek: `rustc --version`.
-- Target Rust untuk Linux statis:
+- Target Rust untuk Linux statis `x86_64`:
   ```bash
-  rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+  rustup target add x86_64-unknown-linux-musl
   ```
 - Zig **0.15.x** (dipakai sebagai compiler C dan linker, karena crate `ring` mengompilasi kode C). Unduh dan ekstrak tanpa installer:
   ```bash
+  uname -m                       # arm64 = Apple Silicon, x86_64 = Mac Intel
   mkdir -p ~/tools/zig
+  # Apple Silicon (arm64):
   curl -L https://ziglang.org/download/0.15.2/zig-aarch64-macos-0.15.2.tar.xz | tar -xJ -C ~/tools/zig --strip-components=1
+  # Mac Intel (x86_64): pakai zig-x86_64-macos-0.15.2.tar.xz pada URL yang sama
   ~/tools/zig/zig version        # harus mencetak 0.15.2
   ```
-  Mac Intel: ganti `aarch64` dengan `x86_64` pada nama berkas. Bila unduhan gagal, cek nama berkas yang benar di <https://ziglang.org/download/>.
+  Bila unduhan gagal, cek nama berkas yang benar di <https://ziglang.org/download/>. Zig hanya dipakai di MacBook saat build; tidak dipasang di server.
 - Alat transfer: `scp` atau `sftp` (sudah ada di macOS).
 
 **Server target (VPS):**
 
 - Linux dengan **systemd** (misalnya Debian atau Ubuntu), `sudo`, dan `curl` (dipakai skrip pasang untuk mengecek `/health`).
-- Arsitektur `x86_64` atau `aarch64`. Cek di VPS: `uname -m`.
+- Arsitektur `x86_64`. Cek di VPS: `uname -m` (harus mencetak `x86_64`).
 - Binary berjenis statis (musl), jadi tidak bergantung pada versi glibc.
 
 ## 3. Build di laptop
 
 ```bash
 cd /Users/indra/Projects/Rust/api-trafik-server
-ZIG=$HOME/tools/zig/zig ./scripts/build-linux.sh
+ZIG=$HOME/tools/zig/zig ./scripts/build-linux.sh x86_64 x86_64
 ```
 
-Skrip membuat 4 binary dan `dist/SHA256SUMS`:
+Argumen `x86_64` membuat skrip hanya membangun untuk `x86_64`. Hasilnya (di folder `dist/`):
 
-| File di `dist/` | Dipakai untuk |
+| File | Dipakai untuk |
 |---|---|
-| `api-trafik-server-linux-x86_64` | node di VPS `x86_64` |
-| `api-trafik-server-linux-aarch64` | node di VPS `aarch64` |
-| `trafik-hub-linux-x86_64` | hub di mesin `x86_64` |
-| `trafik-hub-linux-aarch64` | hub di mesin `aarch64` |
+| `api-trafik-server-linux-x86_64` | **node**, dipasang di setiap VPS yang dipantau |
+| `trafik-hub-linux-x86_64` | **hub**, dipasang di satu mesin pemantau |
+| `SHA256SUMS` | checksum kedua binary di atas |
+
+Catatan: tanpa argumen, skrip juga membangun versi `aarch64` (tidak dipakai di panduan ini). `SHA256SUMS` selalu berisi binary dari build **terakhir** saja. Build lama di `dist/` (misalnya `*-aarch64`) tetap ada sebagai berkas, tetapi tidak tercantum di `SHA256SUMS` yang baru.
 
 Cek hasil build (di macOS gunakan `shasum`, bukan `sha256sum`):
 
 ```bash
-cd dist && shasum -a 256 -c SHA256SUMS && cd ..     # harus menampilkan 4 baris "OK"
-file dist/*-linux-*                                  # harus memuat "statically linked"
+cd dist && shasum -a 256 -c SHA256SUMS && cd ..     # harus menampilkan 2 baris "OK"
+file dist/*-linux-x86_64                             # harus memuat "statically linked"
 ```
-
-Untuk satu arsitektur saja: `./scripts/build-linux.sh x86_64` atau `./scripts/build-linux.sh aarch64`. Catatan: `SHA256SUMS` hanya berisi binary dari build terakhir.
 
 ## 4. Buat token (di laptop)
 
@@ -85,9 +88,9 @@ Di langkah-langkah berikut, `<TOKEN_NODE>` dan `<TOKEN_HUB>` berarti nilai yang 
 
 ## 5. Pasang node di tiap VPS
 
-Ulangi langkah 5 untuk **setiap** VPS. Contoh di bawah untuk VPS `10.20.128.11` bertipe `x86_64`; untuk `aarch64`, ganti `x86_64` menjadi `aarch64`.
+Ulangi langkah 5 untuk **setiap** VPS. Contoh di bawah untuk VPS `10.20.128.11`.
 
-**5.1 Kirim 3 file dari laptop** (binary biner lewat `scp`/`sftp` aman; jika memakai klien FTP grafis, pilih mode **Binary**, bukan ASCII):
+**5.1 Kirim 3 file dari laptop** (transfer lewat `scp`/`sftp` otomatis biner; jika memakai klien FTP grafis, pilih mode **Binary**, bukan ASCII):
 
 ```bash
 scp dist/api-trafik-server-linux-x86_64 deploy/trafik-node.service deploy/install-node.sh \
@@ -99,7 +102,7 @@ scp dist/api-trafik-server-linux-x86_64 deploy/trafik-node.service deploy/instal
 ```bash
 ssh indra@10.20.128.11
 cd /tmp
-uname -m                                       # x86_64 atau aarch64: harus cocok dengan berkas yang dikirim
+uname -m                                       # harus x86_64
 sha256sum api-trafik-server-linux-x86_64       # bandingkan dengan baris yang sama di dist/SHA256SUMS di laptop
 ```
 
@@ -220,7 +223,7 @@ Upgrade hanya mengganti binary; `node.env`, `hub.env`, dan `servers.json` tidak 
 
 ```bash
 # di laptop: build ulang, lalu kirim
-ZIG=$HOME/tools/zig/zig ./scripts/build-linux.sh
+ZIG=$HOME/tools/zig/zig ./scripts/build-linux.sh x86_64
 scp dist/api-trafik-server-linux-x86_64 indra@10.20.128.11:/tmp/
 
 # di VPS node
@@ -258,7 +261,7 @@ sudo systemctl daemon-reload
 | Gejala | Penyebab | Solusi |
 |---|---|---|
 | `Permission denied (publickey,password)` saat `scp`/`ssh` | akun/kunci SSH salah | cek user dan password; atau `ssh-copy-id indra@<ip>` |
-| `Exec format error` saat service start | arsitektur binary tidak cocok | cek `uname -m` di VPS, kirim file yang sesuai |
+| `Exec format error` saat service start | arsitektur VPS bukan `x86_64`, atau berkas rusak | cek `uname -m` di VPS (panduan ini hanya untuk `x86_64`); cek ulang checksum |
 | `sha256sum` berbeda dengan `SHA256SUMS` | berkas rusak saat transfer (misalnya mode ASCII di klien FTP) | kirim ulang dengan `scp` atau mode Binary |
 | `bash: install-node.sh: No such file` atau unit tidak ditemukan | file tidak ada di folder yang sama | pastikan 3 file ada di `/tmp` dan jalankan dari `cd /tmp` |
 | `Address already in use` saat start | port dipakai proses lain (misalnya node dan hub di mesin yang sama, keduanya 8080) | `sudo ss -ltnp '( sport = :8080 )'`; ubah `PORT=` di `/etc/trafik/hub.env`, lalu `sudo systemctl restart trafik-hub` |
